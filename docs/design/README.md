@@ -31,3 +31,4 @@ A note answers:
 - [registry-management.md](registry-management.md): browse, delete and clean up the registry's images (built)
 - [scan-alerts.md](scan-alerts.md): alerts for new critical findings and failing scans (built)
 - [scan-errors.md](scan-errors.md): failed scans that say why in plain words (built)
+- [host-built-images.md](host-built-images.md): discovery and scans that never read images built on the host (accepted)
