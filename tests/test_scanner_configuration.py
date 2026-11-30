@@ -27,7 +27,7 @@ def _fake_cli(tmp_path, name: str, output: dict):
     script.write_text(
         "#!/bin/sh\n"
         f'printf "%s\\n" "$@" > "{log}.args"\n'
-        f'env | grep -E "^(TRIVY_|GRYPE_REGISTRY_)" | sort > "{log}.env"\n'
+        f'env | grep -E "^(TRIVY_|GRYPE_REGISTRY_|DOCKER_HOST=)" | sort > "{log}.env"\n'
         f"cat <<'JSON'\n{json.dumps(output)}\nJSON\n"
     )
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
@@ -265,6 +265,30 @@ def test_inherited_insecure_settings_do_not_leak_into_remote_scans(tmp_path, mon
     asyncio.run(TrivyScanner(trivy_cmd=trivy_cmd).scan("ghcr.io/acme/api:v1"))
     assert {k: v for k, v in _env(grype_log).items() if k.startswith("GRYPE_")} == {}
     assert {k: v for k, v in _env(trivy_log).items() if k.startswith("TRIVY_")} == {}
+
+
+@pytest.mark.parametrize("image", ["alpine:3.20", "ghcr.io/acme/api:v1", f"registry:5000/team/app@{DIGEST}"])
+def test_both_scanners_read_only_from_the_registry_never_the_docker_daemon(tmp_path, monkeypatch, image):
+    """docs/design/host-built-images.md: an image that exists only on the host can't be scanned."""
+    monkeypatch.setenv("DOCKER_HOST", "tcp://docker-proxy:2375")
+    trivy_cmd, trivy_log = _fake_cli(tmp_path, "trivy", {"Results": []})
+    grype_cmd, grype_log = _fake_cli(tmp_path, "grype", {"matches": []})
+    asyncio.run(TrivyScanner(trivy_cmd=trivy_cmd).scan(image))
+    asyncio.run(GrypeScanner(grype_cmd=grype_cmd).scan(image))
+    trivy_args = _args(trivy_log)
+    assert trivy_args[trivy_args.index("--image-src") + 1] == "remote"
+    assert _args(grype_log)[-1] == f"registry:{image}"
+    for log in (trivy_log, grype_log):
+        assert "DOCKER_HOST" not in _env(log)
+
+
+def test_the_sbom_reads_only_from_the_registry(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOCKER_HOST", "tcp://docker-proxy:2375")
+    cmd, log = _fake_cli(tmp_path, "trivy", {"bomFormat": "CycloneDX"})
+    asyncio.run(TrivyScanner(trivy_cmd=cmd).sbom("alpine:3.20"))
+    args = _args(log)
+    assert args[:3] == ["image", "--image-src", "remote"]
+    assert "DOCKER_HOST" not in _env(log)
 
 
 def test_grype_enforces_the_finding_limit(tmp_path):

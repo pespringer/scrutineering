@@ -51,6 +51,8 @@ def test_trivy_writes_cyclonedx_from_its_cache_with_the_scan_s_transport(tmp_pat
     assert args == [
         "image",
         "--insecure",
+        "--image-src",
+        "remote",
         "--format",
         "cyclonedx",
         "--cache-dir",

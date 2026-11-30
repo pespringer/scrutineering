@@ -141,16 +141,19 @@ ECR and GCR use the standard AWS and Google credentials.
   The worker reaches Docker only through `docker-proxy`, which mounts the socket
   read-only and allows only listing and inspecting containers and images. It
   refuses creating, starting, exec, builds and pulls with `403`, and only the
-  worker can reach it. **One trade-off:** inspecting a container shows its
+  worker can reach it. **Trade-offs:** inspecting a container shows its
   environment variables, so the worker can read secrets that other containers on
-  this host keep there. If that matters, or you don't want this host's
+  this host keep there. The proxy also serves an export of any image on this host.
+  Nothing in Scrutineering uses it, but anyone who took over the worker could read
+  every image here, including files baked into them. If that matters, or you don't want this host's
   containers listed at all, set `SCAN_RUNTIME_DISCOVERY_ENABLED=false`. For
   rootless Docker, point `DOCKER_SOCKET` at its socket
   (`$XDG_RUNTIME_DIR/docker.sock`).
 
 Each scan first resolves the tag to its digest and scans that digest, so the result
 always belongs to one exact image. Trivy and Grype run side by side, and their
-findings are merged.
+findings are merged. Both read the image from its registry, never from this host's
+Docker, so an image built here can be scanned only once it's pushed to a registry.
 
 ## 2. Read a scan
 
@@ -628,7 +631,8 @@ unsigned, and its page says so.
   - **"refused to serve … without credentials"**: add the registry's credentials to
     `REGISTRY_CREDENTIALS_JSON`, or set `DOCKERHUB_USERNAME` and `DOCKERHUB_PASSWORD`.
     Docker Hub gives the same answer for a repository that doesn't exist, so check the
-    name too.
+    name too. An image built on this host and never pushed fails this way, or with
+    "isn't in the registry": push it first.
   - **"refused the configured credentials"**: the credentials are wrong or can't read
     that repository, or it doesn't exist.
   - **"isn't in the registry"**: the tag or repository doesn't exist there.

@@ -50,8 +50,9 @@ flowchart LR
 - **`registry`**: a local OCI registry. Push to `localhost:5000`; the services reach it
   as `registry:5000`. Candidate images are pushed here too.
 - **`docker-proxy`**: a read-only Docker API for runtime discovery. It mounts the
-  host's socket read-only, allows only listing and inspecting containers and
-  images, and sits on an internal network that only the worker joins.
+  host's socket read-only, allows only reading containers and images, and sits on
+  an internal network that only the worker joins. The scanners don't use it: they
+  read images only from registries.
 - **`buildkitd`**: rootless BuildKit. The worker builds candidate images through it
   over TCP, so nothing mounts the Docker socket.
 
@@ -266,6 +267,9 @@ step from what it cloned, built and scanned itself:
   read-only. Builds run in rootless BuildKit with no Docker socket. It needs
   seccomp and AppArmor relaxed (`docker-compose.yml`), which is a deployment risk to
   weigh on shared hosts.
+- **Host images.** Through `docker-proxy`, the worker can read every container's
+  configuration and export any image on the host. Discovery uses only the listing
+  and inspection; the scanners read from registries and are given no `DOCKER_HOST`.
 
 ## Code map
 

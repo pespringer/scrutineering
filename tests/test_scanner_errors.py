@@ -79,7 +79,7 @@ def test_a_successful_scan_ignores_the_scanners_warnings(tmp_path):
 
 def test_grype_runs_without_quiet_which_hides_its_errors(tmp_path):
     asyncio.run(_grype(tmp_path, "grype-findings.stderr", 0, '{"matches": []}').scan("alpine:3.20"))
-    assert (tmp_path / "args").read_text().split() == ["-o", "json", "alpine:3.20"]
+    assert (tmp_path / "args").read_text().split() == ["-o", "json", "registry:alpine:3.20"]
 
 
 def test_an_exit_of_0_with_no_json_still_fails(tmp_path):
