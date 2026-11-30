@@ -1,6 +1,6 @@
 # Images built on the host
 
-Status: accepted · 2026-11-29 · Phase 6
+Status: accepted · 2026-11-29 · Phase 6 · step 1 built
 
 ## Problem
 
@@ -73,6 +73,8 @@ then tied to a digest the registry may never have served.
   SBOM run.
 - **Grype:** every image is given as `registry:{image}`, not just local-registry ones.
 - **Filesystem scans** (`fs`, `dir:`) are unchanged.
+- **As built,** both scanners also run without `DOCKER_HOST`, so a later default can't
+  reach the daemon either.
 
 A scan of an image that's only on the host now fails, and the reason from
 [scan-errors.md](scan-errors.md) says why, for example "isn't in the registry", or, for

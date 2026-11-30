@@ -42,7 +42,6 @@ class GrypeScanner(ScannerAdapter):
         registry_password: Optional[str] = None,
         registry_authority: Optional[str] = None,
         insecure: bool = False,
-        local_registry_host: str = "registry:5000",
     ):
         if timeout < 1:
             raise ValueError("timeout must be positive")
@@ -58,7 +57,6 @@ class GrypeScanner(ScannerAdapter):
         self.registry_password = registry_password
         self.registry_authority = registry_authority
         self.insecure = insecure
-        self.local_registry_host = local_registry_host
 
     async def scan(self, image_name: str) -> list[ScannerFinding]:
         """Run Grype scan on a container image.
@@ -73,7 +71,8 @@ class GrypeScanner(ScannerAdapter):
             ScannerError: If Grype fails to run or produces malformed output.
         """
         root = filesystem_path(image_name)
-        scan_target = self._registry_scan_target(image_name) if root is None else f"dir:{root}"
+        # `registry:` reads only from the registry, never from the host's Docker daemon.
+        scan_target = f"registry:{image_name}" if root is None else f"dir:{root}"
         # No `-q`: it hides Grype's errors too. Without a terminal there is no progress output.
         command = [self.grype_cmd, "-o", "json", scan_target]
         result = await asyncio.create_subprocess_exec(
@@ -105,8 +104,13 @@ class GrypeScanner(ScannerAdapter):
 
         Inherited GRYPE_REGISTRY_* settings are dropped so a global `.env` value
         cannot make every registry use plain HTTP; only this scan's settings apply.
+        DOCKER_HOST is dropped too, so no Docker daemon is reachable.
         """
-        base = {key: value for key, value in os.environ.items() if not key.startswith("GRYPE_REGISTRY_")}
+        base = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GRYPE_REGISTRY_") and key != "DOCKER_HOST"
+        }
         extra: dict[str, str] = {}
         if self.registry_username and self.registry_password:
             extra.update(
@@ -121,12 +125,6 @@ class GrypeScanner(ScannerAdapter):
                 {"GRYPE_REGISTRY_INSECURE_USE_HTTP": "true", "GRYPE_REGISTRY_INSECURE_SKIP_TLS_VERIFY": "true"}
             )
         return {**base, **extra}
-
-    def _registry_scan_target(self, image_name: str) -> str:
-        """Read local-registry images straight from the registry (there is no Docker daemon)."""
-        if self.local_registry_host and image_name.startswith(f"{self.local_registry_host}/"):
-            return f"registry:{image_name}"
-        return image_name
 
     def _parse_grype_output(self, raw_json: str, root_path=None) -> list[ScannerFinding]:
         """Parse Grype JSON output into normalized findings."""

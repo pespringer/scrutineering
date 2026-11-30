@@ -281,7 +281,6 @@ def build_scanner(
             registry_password=password,
             registry_authority=registry_host or None,
             insecure=insecure,
-            local_registry_host=settings.local_registry_host,
         )
     raise ValueError(f"Unknown scanner: {scanner_name}")
 

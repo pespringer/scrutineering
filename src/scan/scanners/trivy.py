@@ -22,6 +22,10 @@ logger = logging.getLogger(__name__)
 
 # Where Trivy's stderr names the cause: the registry's answer, else the fatal error.
 ERROR_MARKERS = ("remote error:", "run error:", "Fatal error")
+# Images are read from their registry only, never from a Docker daemon that DOCKER_HOST points at.
+REMOTE_ONLY = ["--image-src", "remote"]
+# Only this scan's credentials and transport apply, and no daemon is reachable.
+DROPPED_ENV = {"TRIVY_USERNAME", "TRIVY_PASSWORD", "TRIVY_INSECURE", "DOCKER_HOST"}
 
 # Map Trivy severity strings to our canonical enum
 SEVERITY_MAP = {
@@ -107,16 +111,15 @@ class TrivyScanner(ScannerAdapter):
         ]
         if root is not None and (ignore_file := root / ".trivyignore").is_file():
             cmd[1:1] = ["--ignorefile", str(ignore_file)]
+        if root is None:
+            # Only the registry: never the host's Docker daemon (docs/design/host-built-images.md).
+            cmd[2:2] = REMOTE_ONLY
         if root is None and self.insecure:
             cmd.insert(2, "--insecure")
 
         # Only this scan's credentials and transport apply; inherited TRIVY_* auth or
         # insecure settings from a global .env are dropped.
-        env = {
-            key: value
-            for key, value in os.environ.items()
-            if key not in {"TRIVY_USERNAME", "TRIVY_PASSWORD", "TRIVY_INSECURE"}
-        }
+        env = {key: value for key, value in os.environ.items() if key not in DROPPED_ENV}
         if root is None and self.registry_username and self.registry_password:
             env.update({"TRIVY_USERNAME": self.registry_username, "TRIVY_PASSWORD": self.registry_password})
 
@@ -154,14 +157,19 @@ class TrivyScanner(ScannerAdapter):
         Runs after the scan on the same reference, so Trivy reads the layers from the cache the scan
         just filled instead of pulling the image again. Same credentials and transport as the scan.
         """
-        cmd = [self.trivy_cmd, "image", "--format", "cyclonedx", "--cache-dir", self.cache_dir, image_name]
+        cmd = [
+            self.trivy_cmd,
+            "image",
+            *REMOTE_ONLY,
+            "--format",
+            "cyclonedx",
+            "--cache-dir",
+            self.cache_dir,
+            image_name,
+        ]
         if self.insecure:
             cmd.insert(2, "--insecure")
-        env = {
-            key: value
-            for key, value in os.environ.items()
-            if key not in {"TRIVY_USERNAME", "TRIVY_PASSWORD", "TRIVY_INSECURE"}
-        }
+        env = {key: value for key, value in os.environ.items() if key not in DROPPED_ENV}
         if self.registry_username and self.registry_password:
             env.update({"TRIVY_USERNAME": self.registry_username, "TRIVY_PASSWORD": self.registry_password})
         try:
