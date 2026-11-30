@@ -24,13 +24,15 @@ function relativeTime(value: string | null | undefined): string {
   return hours < 48 ? `${hours} h ago` : new Date(value).toLocaleDateString();
 }
 
-/** "Discovery: 7 running images, 1 local-only skipped, 3 min ago." Errors are listed in `problems`. */
+/** "Discovery: 7 running images, 3 not scannable, 1 couldn't be checked, 3 min ago." Errors are in `problems`. */
 export function discoveryLine(discovery: SystemStatus["discovery"]): string {
   if (!discovery || discovery.status === "disabled" || discovery.status === "error") return "";
   const running = discovery.running_images ?? 0;
   const skipped = (discovery.local_only ?? 0) + (discovery.id_only ?? 0);
   const parts = [`${running} running image${running === 1 ? "" : "s"}`];
+  const unverified = discovery.unverified ?? 0;
   if (skipped) parts.push(`${skipped} not scannable`);
+  if (unverified) parts.push(`${unverified} couldn't be checked`);
   return ` Discovery: ${parts.join(", ")}, ${relativeTime(discovery.checked_at)}.`;
 }
 

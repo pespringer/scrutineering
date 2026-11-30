@@ -103,6 +103,11 @@ discovery reports the error. Everything else in the stack keeps working.
    local-only. If the registry can't be reached, the image is kept and the scan
    decides. Images that already have a successful scan skip this check, so a
    steady state makes no extra registry calls.
+
+   **Since [host-built-images.md](host-built-images.md),** the registry is asked
+   for the exact digest that is running, an image whose registry can't be reached
+   is skipped for that run, and a successful scan skips the check only if it was
+   of a running digest.
 3. **Record what's running.** Each scannable image gets an `images` row if it has
    none, and `last_seen_running_at = now`.
 4. **Queue only what needs it.** Discovery uses the same rule as scheduled rescans

@@ -18,6 +18,8 @@ export type SystemStatus = {
     running_images?: number;
     local_only?: number;
     id_only?: number;
+    /** Images whose registry couldn't be asked this run; checked again next run. */
+    unverified?: number;
     queued?: number;
   } | null;
 };

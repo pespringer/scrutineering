@@ -433,7 +433,11 @@ def run_discovery() -> dict:
 
 
 def discovery_check() -> None:
-    """Discovery lists this stack's containers through docker-proxy, records them, and scans each once."""
+    """Discovery lists this stack's containers through docker-proxy, records them, and scans each once.
+
+    Only images whose registry has the running digest count (docs/design/host-built-images.md), so the
+    stack's own builds are never recorded as running.
+    """
     first = run_discovery()
     if first["status"] == "disabled":
         print("    skipped: runtime discovery is disabled")
@@ -447,13 +451,17 @@ def discovery_check() -> None:
         fail("the system status does not show the last discovery run")
     running = {item["name"] for item in request("GET", "/api/images?running=true&limit=100")["items"]}
     if "postgres:16-alpine" not in running:
-        fail(f"the stack's postgres:16-alpine is not marked running; running images: {sorted(running)}")
+        fail(
+            f"the stack's postgres:16-alpine is not marked running; running images: {sorted(running)}; "
+            f"{second.get('unverified', 0)} couldn't be checked against their registry"
+        )
     built_here = sorted(name for name in running if name.startswith("scrutineering-"))
     if built_here:
         fail(f"images built on this host were recorded as scannable: {built_here}")
     print(
         f"    {second['running_images']} running images; skipped {second['local_only']} built here and "
-        f"{second['id_only']} shown only by image ID; first run queued {first['queued']}, second run queued 0"
+        f"{second['id_only']} shown only by image ID; {second['unverified']} couldn't be checked; "
+        f"first run queued {first['queued']}, second run queued 0"
     )
 
 

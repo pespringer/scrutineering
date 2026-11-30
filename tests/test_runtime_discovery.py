@@ -48,14 +48,15 @@ def test_the_opt_out_label_skips_a_container():
 
 
 def test_images_are_sorted_into_scannable_local_only_and_id_only():
-    digests = {"nginx:1.27": ["nginx@sha256:aaa"], "myapp:dev": [], "gone:1": None}
+    digest = "sha256:" + "a" * 64
+    digests = {"nginx:1.27": [f"nginx@{digest}"], "myapp:dev": [], "gone:1": None, "renamed:1": [f"nginx@{digest}"]}
 
     async def repo_digests(image):
         return digests[image]
 
-    images = ["nginx:1.27", "myapp:dev", "gone:1", "sha256:" + "a" * 64, "0123456789ab"]
+    images = ["nginx:1.27", "myapp:dev", "gone:1", "renamed:1", "sha256:" + "a" * 64, "0123456789ab"]
     result = asyncio.run(classify(images, repo_digests))
-    assert result == Classified(scannable=["nginx:1.27"], local_only=2, id_only=2)
+    assert result == Classified(scannable=["nginx:1.27"], local_only=3, id_only=2)
     assert asyncio.run(classify(["redis:7", "0123456789ab"], None)) == Classified(scannable=["redis:7"], id_only=1)
 
 
@@ -90,6 +91,7 @@ def test_a_run_records_running_images_and_queues_each_once(stored):
         "running_images": 2,
         "local_only": 0,
         "id_only": 0,
+        "unverified": 0,
         "queued": 2,
     }
     assert stored == [status]
@@ -204,16 +206,17 @@ def test_the_registry_decides_when_docker_gives_local_builds_a_digest_too():
     async def repo_digests(image):
         return [f"{image.split(':')[0]}@sha256:{'a' * 64}"]
 
-    answers = {"nginx:1.27": True, "scrutineering-api:latest": False, "offline.example/app:1": None}
+    answers = {"nginx:1.27": True, "scrutineering-api:latest": False, "offline.example/app:1": None, "known:1": None}
     checked = []
 
-    def in_registry(image):
-        checked.append(image)
+    def in_registry(image, digests):
+        checked.append((image, digests))
         return answers[image]
 
-    result = asyncio.run(classify(list(answers), repo_digests, in_registry, known={"nginx:1.27"}))
-    assert result == Classified(scannable=["nginx:1.27", "offline.example/app:1"], local_only=1)
-    assert checked == ["scrutineering-api:latest", "offline.example/app:1"]  # known images skip the check
+    result = asyncio.run(classify(list(answers), repo_digests, in_registry, known=lambda running: {"known:1"}))
+    assert result == Classified(scannable=["nginx:1.27", "known:1"], local_only=1, unverified=1)
+    assert [image for image, _ in checked] == ["nginx:1.27", "scrutineering-api:latest", "offline.example/app:1"]
+    assert checked[0][1] == ["sha256:" + "a" * 64], "the registry is asked for the running digest"
 
 
 def test_in_registry_maps_the_registry_s_answers(monkeypatch):
@@ -221,27 +224,30 @@ def test_in_registry_maps_the_registry_s_answers(monkeypatch):
 
     from src.scan import registry
 
-    def answer(outcome):
-        def resolve(identity, **kwargs):
-            if isinstance(outcome, Exception):
+    def answer(*outcomes):
+        """One outcome per running digest: None means the registry has it."""
+        results = iter(outcomes)
+
+        def has(identity, digest, **kwargs):
+            outcome = next(results)
+            if outcome is not None:
                 raise outcome
-            return "sha256:" + "b" * 64
+            return True
 
-        monkeypatch.setattr(registry, "resolve_digest", resolve)
-        return runtime_discovery.in_registry("registry.example/team/app:1")
+        monkeypatch.setattr(registry, "has_manifest", has)
+        digests = ["sha256:" + str(n) * 64 for n in range(len(outcomes))]
+        return runtime_discovery.in_registry("registry.example/team/app:1", digests)
 
+    not_found = HTTPError("u", 404, "not found", {}, None)
     assert answer(None) is True
-    assert answer(HTTPError("u", 404, "not found", {}, None)) is False
+    assert answer(not_found) is False
     assert answer(HTTPError("u", 401, "unauthorized", {}, None)) is False
+    assert answer(HTTPError("u", 403, "denied", {}, None)) is False
     assert answer(PermissionError("registry requires credentials")) is False
     assert answer(HTTPError("u", 503, "unavailable", {}, None)) is None
     assert answer(URLError("no route")) is None
-
-
-def test_only_images_with_a_successful_scan_are_known():
-    _scanned("pulled:1", NOW)  # completed
-    _scanned("failed:1", NOW, ScanStatus.FAILED)
-    assert runtime_discovery.known_images(["pulled:1", "failed:1", "never:1"]) == {"pulled:1"}
+    assert answer(not_found, None) is True, "any running digest in the registry will do"
+    assert answer(URLError("no route"), not_found) is None, "an unanswered digest leaves it unverified"
 
 
 def test_selection_skips_opted_out_and_imageless_containers_and_honours_the_limit():
@@ -260,14 +266,18 @@ def test_selection_skips_opted_out_and_imageless_containers_and_honours_the_limi
         select_runtime_images(containers, limit=0)
 
 
-def test_known_images_are_those_with_a_usable_scan():
+def test_known_digests_are_those_with_a_usable_scan_of_a_running_digest():
+    ran, other = "sha256:" + "a" * 64, "sha256:" + "b" * 64
     with get_session() as session:
-        for reference, status in (
-            ("acme/done:1", "completed"),
-            ("acme/partial:1", "partial"),
-            ("acme/bad:1", "failed"),
+        for reference, status, digest in (
+            ("acme/done:1", "completed", ran),
+            ("acme/partial:1", "partial", ran),
+            ("acme/bad:1", "failed", ran),
+            ("acme/moved:1", "completed", other),
+            ("acme/by-tag:1", "completed", None),
         ):
             scan = runtime_discovery_records.create_pending_scan(session, reference)
-            scan.status = status
-    known = runtime_discovery.known_images(["acme/done:1", "acme/partial:1", "acme/bad:1", "acme/never:1", "Not A Ref"])
-    assert known == {"acme/done:1", "acme/partial:1"}
+            scan.status, scan.image_digest = status, digest
+    running = {name: [ran] for name in ("acme/done:1", "acme/partial:1", "acme/bad:1", "acme/moved:1")}
+    running |= {"acme/by-tag:1": [ran], "acme/never:1": [ran], "Not A Ref": [ran], "acme/done:2": [ran]}
+    assert runtime_discovery.known_digests(running) == {"acme/done:1", "acme/partial:1", "acme/done:2"}

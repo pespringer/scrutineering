@@ -1,6 +1,6 @@
 # Images built on the host
 
-Status: accepted · 2026-11-29 · Phase 6 · step 1 built
+Status: accepted · 2026-11-29 · Phase 6 · built
 
 ## Problem
 
@@ -107,7 +107,7 @@ An image with no `RepoDigests` (the classic image store) is local-only without a
 as today. With containerd there is no digest lookup; named images are kept, as today.
 
 The status gains `unverified`. The panel shows it next to the skips, for example
-"Discovery: 6 running images, 3 built here, 1 couldn't be checked". The containers of an
+"Discovery: 6 running images, 3 not scannable, 1 couldn't be checked". The containers of an
 unverified image aren't observed that run, and aren't marked gone, because "gone" is
 judged against every listed container.
 
