@@ -1,10 +1,11 @@
 """Runtime discovery: find the images of running containers, record them, and scan the ones that need it.
 
-See docs/design/runtime-discovery.md. A run lists running containers, keeps the images it can scan
-(pulled from a registry), marks them as seen running, and queues only those never scanned or
-scanned before the cooldown, with no scan already pending or running. Its result goes to Redis for
-the system status panel; a runtime that can't be reached is reported as an error, not as "nothing
-running". On Docker, a run also records each container of a scannable image (src/scan/deployments.py).
+See docs/design/runtime-discovery.md. A run lists running containers, keeps the images whose registry
+has the digest that is running (docs/design/host-built-images.md), marks them as seen running, and
+queues only those never scanned or scanned before the cooldown, with no scan already pending or running.
+Its result goes to Redis for the system status panel; a runtime that can't be reached is reported as
+an error, not as "nothing running". On Docker, a run also records each container of a scannable
+image (src/scan/deployments.py).
 """
 
 from __future__ import annotations
@@ -89,76 +90,113 @@ def select_runtime_images(
 
 @dataclass
 class Classified:
-    """Running images split by whether the scanners can pull them."""
+    """Running images split by whether their registry has what is running."""
 
     scannable: list[str] = field(default_factory=list)
-    local_only: int = 0  # built on the host: no registry digest
+    local_only: int = 0  # built on the host: its registry doesn't have the running digest
     id_only: int = 0  # the container shows only an image ID
+    unverified: int = 0  # its registry couldn't be asked this run
+
+
+def running_digests(image: str, repo_digests: list[str]) -> list[str]:
+    """The digests among Docker's `RepoDigests` (`repo@sha256:...`) that belong to the image's own repository."""
+    from src.scan.image_identity import parse_image_reference
+
+    try:
+        wanted = parse_image_reference(image)
+    except ValueError:
+        return []
+    found = []
+    for entry in repo_digests:
+        try:
+            identity = parse_image_reference(entry)
+        except ValueError:
+            continue
+        same = (identity.host, identity.repository) == (wanted.host, wanted.repository)
+        if same and identity.digest and identity.digest not in found:
+            found.append(identity.digest)
+    return found
 
 
 async def classify(
     images: list[str],
     repo_digests: Callable[[str], Awaitable[list[str] | None]] | None,
-    in_registry: Callable[[str], bool | None] | None = None,
-    known: set[str] | None = None,
+    in_registry: Callable[[str, list[str]], bool | None] | None = None,
+    known: Callable[[dict[str, list[str]]], set[str]] | None = None,
 ) -> Classified:
-    """Keep the images the scanners can pull.
+    """Keep the images whose registry has the digest that is running (docs/design/host-built-images.md).
 
-    An image is skipped as local-only when Docker has no registry digest for it (the classic image
-    store), or when its registry says it doesn't exist or refuses access. Docker's containerd image
-    store gives local builds a digest too, so the registry is the reliable check. Images already
-    tracked (`known`) skip the registry check; a registry that can't be reached keeps the image, and
-    the scan decides. Without a digest lookup (containerd), named images are kept.
+    Docker's containerd image store gives a local build a digest too, so the digest is checked against
+    the image's registry. An image with a completed scan of a running digest (`known`) skips the
+    check: since the scanners read only from registries, that scan proves the registry has it. An
+    image whose registry can't be asked is unverified and skipped for this run. Without a digest
+    lookup (containerd), named images are kept.
     """
     result = Classified()
-    known = known or set()
+    named: dict[str, list[str]] = {}
     for image in images:
         if IMAGE_ID.fullmatch(image):
             result.id_only += 1
-        elif repo_digests is not None and not await repo_digests(image):
+        elif repo_digests is None:
+            result.scannable.append(image)
+        elif digests := running_digests(image, await repo_digests(image) or []):
+            named[image] = digests
+        else:
             result.local_only += 1
-        elif image not in known and in_registry is not None and in_registry(image) is False:
+    scanned = known(named) if known is not None and named else set()
+    for image, digests in named.items():
+        answer = True if image in scanned or in_registry is None else in_registry(image, digests)
+        if answer:
+            result.scannable.append(image)
+        elif answer is False:
             result.local_only += 1
         else:
-            result.scannable.append(image)
+            result.unverified += 1
     return result
 
 
-def in_registry(reference: str) -> bool | None:
-    """Whether the image's registry resolves it with the worker's credentials, as a scan would.
+def in_registry(reference: str, digests: list[str]) -> bool | None:
+    """Whether the image's registry has one of the running digests, asked with the worker's credentials.
 
-    False when the registry says it doesn't exist or refuses access (the scanners couldn't pull it);
-    None when the registry couldn't be asked.
+    False when the registry says it hasn't any of them or refuses access (built on the host); None
+    when the registry couldn't be asked.
     """
     from urllib.error import HTTPError
 
     from src.scan.image_identity import parse_image_reference
-    from src.scan.registry import credentials_for_host, resolve_digest
+    from src.scan.registry import credentials_for_host, has_manifest
     from src.scan.settings import ScannerSettings
 
     try:
         identity = parse_image_reference(reference)
         insecure = ScannerSettings.from_env().insecure_host(identity.host)
         credentials = credentials_for_host(identity.host)
-        resolve_digest(identity, credentials=credentials, scheme="http" if insecure else "https")
-    except HTTPError as error:
-        return False if error.code in (401, 403, 404) else None
-    except PermissionError:
-        return False
-    except Exception:  # noqa: BLE001 - unreachable or unexpected: let the scan decide
+    except Exception:  # noqa: BLE001 - invalid settings: let the next run ask again
         return None
-    return True
+    answer: bool | None = False
+    for digest in digests:
+        try:
+            if has_manifest(identity, digest, credentials=credentials, scheme="http" if insecure else "https"):
+                return True
+        except HTTPError as error:
+            if error.code not in (401, 403, 404):
+                answer = None
+        except PermissionError:
+            pass
+        except Exception:  # noqa: BLE001 - unreachable or unexpected: unverified
+            answer = None
+    return answer
 
 
-def known_images(references: list[str]) -> set[str]:
-    """The references with a completed or partial scan: proof the scanners can pull them."""
+def known_digests(running: dict[str, list[str]]) -> set[str]:
+    """The images with a completed or partial scan, in the same repository, of a digest that is running."""
     from src.db.connection import get_session
     from src.db.models import Image, Scan, ScanStatus
     from src.scan.records import scan_identity
 
     found = set()
     with get_session() as session:
-        for reference in references:
+        for reference, digests in running.items():
             try:
                 identity = scan_identity(reference)
             except ValueError:
@@ -169,7 +207,7 @@ def known_images(references: list[str]) -> set[str]:
                 .filter(
                     Image.registry_name == identity.registry,
                     Image.repo_name == identity.repo_name,
-                    Image.tag == identity.tag,
+                    Scan.image_digest.in_(digests),
                     Scan.status.in_([ScanStatus.COMPLETED.value, ScanStatus.PARTIAL.value]),
                 )
                 .first()
@@ -277,7 +315,7 @@ def run_discovery(settings, *, queue: Callable[[str], object], collect=None, now
             include_label=settings.scan_runtime_include_label,
         )
         repo_digests = docker.repo_digests if docker else None
-        classified = await classify(images, repo_digests, in_registry, known_images(images))
+        classified = await classify(images, repo_digests, in_registry, known_digests)
         observed = None
         if docker:
             observed = await deployments.observe(
@@ -309,6 +347,7 @@ def run_discovery(settings, *, queue: Callable[[str], object], collect=None, now
         running_images=len(classified.scannable),
         local_only=classified.local_only,
         id_only=classified.id_only,
+        unverified=classified.unverified,
         queued=queued,
     )
     logger.info("runtime discovery: %s", json.dumps(status, sort_keys=True))

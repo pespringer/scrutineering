@@ -708,6 +708,7 @@ before the code, and has to keep the golden-path test green:
 - registry management: done, see [design/registry-management.md](design/registry-management.md)
 - scan alerts: done, see [design/scan-alerts.md](design/scan-alerts.md)
 - clearer scan errors: done, see [design/scan-errors.md](design/scan-errors.md)
+- images built on the host: done, see [design/host-built-images.md](design/host-built-images.md)
 
 ---
 

@@ -114,21 +114,15 @@ def _authorization(challenge: str, credentials: Credentials | None, opener: Call
     return f"Bearer {token}"
 
 
-def resolve_digest(
-    identity: ImageIdentity,
-    *,
-    credentials: Credentials | None = None,
-    scheme: str = "https",
-    opener: Callable = urlopen,
+def _head_manifest(
+    identity: ImageIdentity, reference: str, *, credentials: Credentials | None, scheme: str, opener: Callable
 ) -> str:
-    """Resolve an image tag to its immutable `sha256:` digest through the registry API."""
-    if identity.digest:
-        return identity.digest
+    """HEAD the manifest at `reference` (a tag or digest), answering an auth challenge; its digest header."""
     if scheme not in {"http", "https"}:
         raise ValueError("registry scheme must be http or https")
     if any(part in {".", ".."} for part in identity.repository.split("/")):
         raise ValueError("invalid repository path")
-    url = f"{scheme}://{identity.host}/v2/{identity.repository}/manifests/{identity.tag}"
+    url = f"{scheme}://{identity.host}/v2/{identity.repository}/manifests/{reference}"
 
     def head(authorization: str | None):
         headers = {"Accept": _MANIFEST_TYPES}
@@ -143,10 +137,42 @@ def resolve_digest(
             raise
         response = head(_authorization(error.headers.get("WWW-Authenticate", ""), credentials, opener))
     with response:
-        digest = response.headers.get("Docker-Content-Digest", "")
+        return response.headers.get("Docker-Content-Digest", "")
+
+
+def resolve_digest(
+    identity: ImageIdentity,
+    *,
+    credentials: Credentials | None = None,
+    scheme: str = "https",
+    opener: Callable = urlopen,
+) -> str:
+    """Resolve an image tag to its immutable `sha256:` digest through the registry API."""
+    if identity.digest:
+        return identity.digest
+    digest = _head_manifest(identity, identity.tag, credentials=credentials, scheme=scheme, opener=opener)
     if not _DIGEST.fullmatch(digest):
         raise RuntimeError("registry did not return an immutable sha256 digest")
     return digest
+
+
+def has_manifest(
+    identity: ImageIdentity,
+    digest: str,
+    *,
+    credentials: Credentials | None = None,
+    scheme: str = "https",
+    opener: Callable = urlopen,
+) -> bool:
+    """True if the image's repository has the manifest `digest` (docs/design/host-built-images.md).
+
+    Raises what the registry answered otherwise, as `resolve_digest` does: an `HTTPError` (404 when it
+    hasn't), a `PermissionError` from the auth challenge, or a `URLError` when it couldn't be asked.
+    """
+    if not _DIGEST.fullmatch(digest):
+        raise ValueError("not a sha256 digest")
+    _head_manifest(identity, digest, credentials=credentials, scheme=scheme, opener=opener)
+    return True
 
 
 def list_tags(

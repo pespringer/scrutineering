@@ -130,12 +130,14 @@ ECR and GCR use the standard AWS and Google credentials.
     `SCAN_COOLDOWN_SECONDS`, with no scan already pending or running. New
     containers are scanned within 15 minutes; the schedule keeps them current;
   - skips, and counts, images the scanners can't pull: images whose registry
-    doesn't know them (built on this host) or refuses access, and containers that
-    show only an image ID;
+    doesn't have the exact digest that is running (built on this host, and not
+    pushed) or refuses access, and containers that show only an image ID;
+  - skips, for that run only, images whose registry can't be reached, and counts
+    them as "couldn't be checked". The next run asks again;
   - never scans a container labelled `scrutineering.scan=false`.
 
   The system status panel shows the last run ("Discovery: 5 running images, 4 not
-  scannable"). If Docker can't be reached, the status turns **Degraded** with the
+  scannable, 1 couldn't be checked"). If Docker can't be reached, the status turns **Degraded** with the
   error, rather than reporting nothing running.
 
   The worker reaches Docker only through `docker-proxy`, which mounts the socket
